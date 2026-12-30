@@ -6,6 +6,7 @@ use tauri::Manager;
 
 pub mod commands {
     pub mod devices;
+    pub mod events;
     pub mod network;
     pub mod settings;
 }
@@ -15,6 +16,7 @@ pub mod network;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .setup(|app| {
             let app_data_dir = app.path().app_data_dir().map_err(|error| {
                 format!("no se pudo resolver app_data_dir para NetDock: {error}")
@@ -32,6 +34,8 @@ pub fn run() {
             commands::devices::update_device,
             commands::devices::set_device_trusted,
             commands::devices::delete_device,
+            commands::events::get_device_events,
+            commands::events::acknowledge_alerts,
             commands::settings::get_settings,
             commands::settings::update_settings
         ])

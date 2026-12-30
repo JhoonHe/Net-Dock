@@ -1,4 +1,11 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
+import {
+  ALERTS_CHANGED_EVENT,
+  OPEN_DEVICE_EVENT,
+  getDeviceEvents,
+  netdockEvents,
+  type AlertsChangedDetail,
+} from "../../lib/tauri";
 
 export type ViewId = "devices" | "speedtest" | "latency" | "alerts" | "settings";
 
@@ -85,6 +92,59 @@ export interface ActivityBarProps {
  * El indicador activo usa el acento azul eléctrico en el borde izquierdo.
  */
 export function ActivityBar({ activeView, onSelectView, alertCount = 0 }: ActivityBarProps) {
+  const [unreadCount, setUnreadCount] = useState(0);
+
+  useEffect(() => {
+    let active = true;
+
+    const refreshUnread = async () => {
+      try {
+        const events = await getDeviceEvents({ onlyUnacknowledged: true });
+        if (active) setUnreadCount(events.length);
+      } catch {
+        // Fuera de Tauri (p. ej. pruebas en navegador) se conserva el prop.
+      }
+    };
+
+    void refreshUnread();
+
+    const unlisteners = [
+      netdockEvents.deviceUnknownDetected(() => {
+        if (!active) return;
+        setUnreadCount((previous) => previous + 1);
+        void refreshUnread();
+      }),
+    ];
+
+    const handleAlertsChanged = (event: Event) => {
+      if (!active) return;
+      const detail = (event as CustomEvent<AlertsChangedDetail>).detail;
+      if (typeof detail?.unreadCount === "number") {
+        setUnreadCount(detail.unreadCount);
+      } else {
+        void refreshUnread();
+      }
+    };
+
+    const handleOpenDevice = () => {
+      if (active) onSelectView("devices");
+    };
+
+    window.addEventListener(ALERTS_CHANGED_EVENT, handleAlertsChanged);
+    window.addEventListener(OPEN_DEVICE_EVENT, handleOpenDevice);
+
+    return () => {
+      active = false;
+      window.removeEventListener(ALERTS_CHANGED_EVENT, handleAlertsChanged);
+      window.removeEventListener(OPEN_DEVICE_EVENT, handleOpenDevice);
+      for (const pending of unlisteners) {
+        pending.then((unlisten) => unlisten()).catch(() => undefined);
+      }
+    };
+  }, [onSelectView]);
+
+  const effectiveAlertCount = Math.max(unreadCount, alertCount);
+
   return (
     <nav
       aria-label="Barra de actividad"
@@ -92,15 +152,15 @@ export function ActivityBar({ activeView, onSelectView, alertCount = 0 }: Activi
     >
       {ACTIVITY_ITEMS.map((item) => {
         const isActive = item.id === activeView;
-        const showBadge = item.id === "alerts" && alertCount > 0;
-        const badgeText = alertCount > 99 ? "99+" : String(alertCount);
+        const showBadge = item.id === "alerts" && effectiveAlertCount > 0;
+        const badgeText = effectiveAlertCount > 99 ? "99+" : String(effectiveAlertCount);
 
         return (
           <button
             key={item.id}
             type="button"
             title={item.label}
-            aria-label={showBadge ? `${item.label} (${alertCount} pendientes)` : item.label}
+            aria-label={showBadge ? `${item.label} (${effectiveAlertCount} pendientes)` : item.label}
             aria-current={isActive ? "page" : undefined}
             onClick={() => onSelectView(item.id)}
             className={`relative flex h-11 w-11 items-center justify-center rounded-md transition-colors ${

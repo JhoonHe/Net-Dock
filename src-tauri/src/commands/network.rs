@@ -8,7 +8,10 @@ use std::time::Instant;
 use serde::Serialize;
 use tauri::{AppHandle, Emitter, State};
 
-use crate::db::repositories::{devices as devices_repo, settings as settings_repo};
+use crate::commands::events::{notify_unknown_device, UnknownDeviceDetectedPayload};
+use crate::db::repositories::{
+    devices as devices_repo, events as events_repo, settings as settings_repo,
+};
 use crate::db::Database;
 use crate::network::arp::{
     discover_arp_entries, normalize_mac, ArpEntry,
@@ -135,6 +138,52 @@ fn count_active_hosts(ping_results: &[PingResult], entries: &[ArpEntry]) -> usiz
     }
 
     active.len()
+}
+
+/// Devuelve las MAC del escaneo que todavía no existen en SQLite.
+fn pending_new_device_macs(
+    conn: &rusqlite::Connection,
+    devices: &[DiscoveredDevice],
+) -> rusqlite::Result<Vec<String>> {
+    let mut seen = HashSet::new();
+    let mut pending = Vec::new();
+    for device in devices {
+        let mac = device.mac_address.trim().to_uppercase();
+        if mac.is_empty() || !seen.insert(mac.clone()) {
+            continue;
+        }
+        if devices_repo::get_by_mac(conn, &mac)?.is_none() {
+            pending.push(mac);
+        }
+    }
+    Ok(pending)
+}
+
+/// Registra `new_device` y devuelve los dispositivos desconocidos a notificar.
+fn create_new_device_events(
+    conn: &rusqlite::Connection,
+    macs: &[String],
+    now: &str,
+) -> rusqlite::Result<Vec<(devices_repo::Device, i64)>> {
+    let mut alerts = Vec::new();
+    for mac in macs {
+        let Some(device) = devices_repo::get_by_mac(conn, mac)? else {
+            continue;
+        };
+        if device.is_trusted {
+            continue;
+        }
+        let details = serde_json::json!({
+            "ip": device.last_ip.clone(),
+            "vendor": device.vendor.clone(),
+            "isLocal": device.is_local,
+            "isGateway": device.is_gateway,
+        });
+        let details_text = details.to_string();
+        let event_id = events_repo::insert(conn, mac, "new_device", Some(&details_text), now)?;
+        alerts.push((device, event_id));
+    }
+    Ok(alerts)
 }
 
 /// Construye el resumen final del escaneo a partir de los resultados parciales.
@@ -278,12 +327,14 @@ pub async fn scan_network(
 
     // Merge del escaneo con el inventario SQLite (PK = mac_address) e
     // histéresis offline configurable (`offline_grace_scans`, default 2).
-    {
+    let new_device_alerts = {
         let conn = state.lock();
         let offline_grace_scans = settings_repo::get_offline_grace_scans(&conn, 2)
             .map_err(|error| format!("no se pudo leer offline_grace_scans: {error}"))?;
         let now = devices_repo::utc_now(&conn)
             .map_err(|error| format!("no se pudo obtener la marca de tiempo: {error}"))?;
+        let pending_new_macs = pending_new_device_macs(&conn, &devices)
+            .map_err(|error| format!("no se pudieron detectar dispositivos nuevos: {error}"))?;
         let scanned: Vec<devices_repo::ScanDevice> = devices
             .iter()
             .map(|device| devices_repo::ScanDevice {
@@ -296,6 +347,17 @@ pub async fn scan_network(
             .collect();
         devices_repo::merge_scan(&conn, &scanned, &now, offline_grace_scans)
             .map_err(|error| format!("no se pudo guardar el inventario de dispositivos: {error}"))?;
+        create_new_device_events(&conn, &pending_new_macs, &now)
+            .map_err(|error| format!("no se pudieron registrar las alertas de dispositivos nuevos: {error}"))?
+    };
+
+    for (device, event_id) in new_device_alerts {
+        let payload = UnknownDeviceDetectedPayload {
+            device: device.clone(),
+            event_id,
+        };
+        let _ = app.emit("device:unknown_detected", payload);
+        notify_unknown_device(&app, &device);
     }
 
     let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
@@ -441,6 +503,94 @@ Interfaz: 192.168.1.10 --- 0xa
         }
         assert!(flag.load(Ordering::SeqCst) == false);
         assert!(ScanGuard::try_acquire(&flag).is_ok());
+    }
+
+    #[test]
+    fn detecta_y_registra_new_device_solo_para_macs_nuevas() {
+        let conn = crate::db::open_in_memory().expect("db en memoria");
+        let now = "2026-12-30T10:00:00Z";
+
+        let first = vec![DiscoveredDevice {
+            ip: "192.168.1.40".to_string(),
+            mac_address: "AA:BB:CC:DD:EE:40".to_string(),
+            vendor: None,
+            is_gateway: false,
+            is_local: false,
+            is_static: false,
+        }];
+        let pending = pending_new_device_macs(&conn, &first).expect("macs nuevas");
+        assert_eq!(pending, vec!["AA:BB:CC:DD:EE:40".to_string()]);
+        let scanned: Vec<devices_repo::ScanDevice> = first
+            .iter()
+            .map(|device| devices_repo::ScanDevice {
+                mac_address: device.mac_address.clone(),
+                ip: device.ip.clone(),
+                vendor: device.vendor.clone(),
+                is_gateway: device.is_gateway,
+                is_local: device.is_local,
+            })
+            .collect();
+        devices_repo::merge_scan(&conn, &scanned, now, 2).expect("merge inicial");
+        let alerts = create_new_device_events(&conn, &pending, now).expect("eventos nuevos");
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].0.mac_address, "AA:BB:CC:DD:EE:40");
+        assert!(!alerts[0].0.is_trusted);
+
+        let pending_events = events_repo::list_filtered(&conn, true, None).expect("pendientes");
+        assert_eq!(pending_events.len(), 1);
+        assert_eq!(pending_events[0].event_type, "new_device");
+        assert!(!pending_events[0].acknowledged);
+
+        // La misma MAC ya existe: no debe repetirse la notificación new_device.
+        devices_repo::set_trusted(&conn, "AA:BB:CC:DD:EE:40", true).expect("lista blanca");
+        let second = vec![
+            first[0].clone(),
+            DiscoveredDevice {
+                ip: "192.168.1.41".to_string(),
+                mac_address: "AA:BB:CC:DD:EE:41".to_string(),
+                vendor: Some("Fabricante".to_string()),
+                is_gateway: false,
+                is_local: false,
+                is_static: false,
+            },
+        ];
+        let pending_second = pending_new_device_macs(&conn, &second).expect("macs nuevas 2");
+        assert_eq!(pending_second, vec!["AA:BB:CC:DD:EE:41".to_string()]);
+        let scanned_second: Vec<devices_repo::ScanDevice> = second
+            .iter()
+            .map(|device| devices_repo::ScanDevice {
+                mac_address: device.mac_address.clone(),
+                ip: device.ip.clone(),
+                vendor: device.vendor.clone(),
+                is_gateway: device.is_gateway,
+                is_local: device.is_local,
+            })
+            .collect();
+        devices_repo::merge_scan(&conn, &scanned_second, "2026-12-30T10:05:00Z", 2)
+            .expect("merge segundo");
+        let alerts_second =
+            create_new_device_events(&conn, &pending_second, "2026-12-30T10:05:00Z")
+                .expect("eventos nuevos 2");
+        assert_eq!(alerts_second.len(), 1);
+        assert_eq!(alerts_second[0].0.mac_address, "AA:BB:CC:DD:EE:41");
+
+        let all = events_repo::list_filtered(&conn, false, None).expect("todos");
+        assert_eq!(all.len(), 2, "solo un new_device por MAC nueva");
+        assert_eq!(
+            all.iter()
+                .filter(|event| event.mac_address == "AA:BB:CC:DD:EE:40")
+                .count(),
+            1
+        );
+
+        // Una MAC ya en lista blanca nunca genera new_device.
+        let repeated = create_new_device_events(
+            &conn,
+            &["AA:BB:CC:DD:EE:40".to_string()],
+            "2026-12-30T10:10:00Z",
+        )
+        .expect("sin repeticiones");
+        assert!(repeated.is_empty());
     }
 
     #[test]

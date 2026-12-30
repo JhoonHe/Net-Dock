@@ -61,6 +61,34 @@ pub fn list_all(conn: &Connection) -> rusqlite::Result<Vec<DeviceEvent>> {
     rows.collect()
 }
 
+/// Lista eventos con filtro de reconocimiento y límite opcional, más recientes primero.
+pub fn list_filtered(
+    conn: &Connection,
+    only_unacknowledged: bool,
+    limit: Option<u32>,
+) -> rusqlite::Result<Vec<DeviceEvent>> {
+    let sql = format!(
+        "SELECT {EVENT_COLUMNS} FROM device_events
+         WHERE (?1 = 0 OR acknowledged = 0)
+         ORDER BY created_at DESC, id DESC
+         LIMIT ?2"
+    );
+    let only_unacknowledged = if only_unacknowledged { 1_i64 } else { 0_i64 };
+    let limit = limit.map(i64::from).unwrap_or(-1);
+    let mut stmt = conn.prepare(&sql)?;
+    let rows = stmt.query_map(params![only_unacknowledged, limit], map_event)?;
+    rows.collect()
+}
+
+/// Cuenta los eventos pendientes de reconocer (`acknowledged = 0`).
+pub fn count_unacknowledged(conn: &Connection) -> rusqlite::Result<i64> {
+    conn.query_row(
+        "SELECT COUNT(*) FROM device_events WHERE acknowledged = 0",
+        [],
+        |row| row.get(0),
+    )
+}
+
 /// Marca un evento como reconocido (`acknowledged = 1`).
 ///
 /// Devuelve `true` si se actualizó una fila.
@@ -70,6 +98,30 @@ pub fn acknowledge(conn: &Connection, id: i64) -> rusqlite::Result<bool> {
         params![id],
     )?;
     Ok(affected > 0)
+}
+
+/// Marca todas las alertas pendientes como leídas y devuelve cuántas cambió.
+pub fn acknowledge_all(conn: &Connection) -> rusqlite::Result<usize> {
+    let affected = conn.execute(
+        "UPDATE device_events SET acknowledged = 1 WHERE acknowledged = 0",
+        [],
+    )?;
+    Ok(affected)
+}
+
+/// Marca como leídas las alertas indicadas y devuelve cuántas cambió.
+pub fn acknowledge_ids(conn: &Connection, ids: &[i64]) -> rusqlite::Result<usize> {
+    let tx = conn.unchecked_transaction()?;
+    let mut total = 0_usize;
+    for id in ids {
+        let affected = tx.execute(
+            "UPDATE device_events SET acknowledged = 1 WHERE id = ?1 AND acknowledged = 0",
+            params![id],
+        )?;
+        total += affected;
+    }
+    tx.commit()?;
+    Ok(total)
 }
 
 #[cfg(test)]
@@ -138,6 +190,37 @@ mod tests {
         // Borrar el dispositivo elimina sus eventos por ON DELETE CASCADE.
         assert!(devices::delete(&conn, mac).expect("eliminar device"));
         assert!(list_all(&conn).expect("listar tras cascada").is_empty());
+    }
+
+    #[test]
+    fn filtros_limite_y_reconocimiento_masivo() {
+        let conn = open_in_memory().expect("db en memoria");
+        let mac = "AA:BB:CC:DD:EE:11";
+        seed_device(&conn, mac);
+
+        let first = insert(&conn, mac, "new_device", None, "2026-12-30T10:00:00Z").unwrap();
+        let second = insert(&conn, mac, "ip_changed", None, "2026-12-30T10:01:00Z").unwrap();
+        let third = insert(&conn, mac, "came_online", None, "2026-12-30T10:02:00Z").unwrap();
+
+        assert_eq!(count_unacknowledged(&conn).unwrap(), 3);
+        assert_eq!(list_filtered(&conn, true, None).unwrap().len(), 3);
+        assert_eq!(list_filtered(&conn, false, Some(2)).unwrap().len(), 2);
+
+        assert_eq!(acknowledge_ids(&conn, &[first, second]).unwrap(), 2);
+        assert_eq!(count_unacknowledged(&conn).unwrap(), 1);
+        let pending = list_filtered(&conn, true, None).unwrap();
+        assert_eq!(pending.len(), 1);
+        assert_eq!(pending[0].id, third);
+        assert_eq!(list_filtered(&conn, false, Some(3)).unwrap().len(), 3);
+
+        // Reconocer de nuevo las mismas alertas no reporta cambios.
+        assert_eq!(acknowledge_ids(&conn, &[first]).unwrap(), 0);
+
+        let fourth = insert(&conn, mac, "went_offline", None, "2026-12-30T10:03:00Z").unwrap();
+        assert_eq!(count_unacknowledged(&conn).unwrap(), 2);
+        assert_eq!(acknowledge_all(&conn).unwrap(), 2);
+        assert_eq!(count_unacknowledged(&conn).unwrap(), 0);
+        assert!(get_by_id(&conn, fourth).unwrap().unwrap().acknowledged);
     }
 
     #[test]

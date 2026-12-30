@@ -141,3 +141,44 @@ export const netdockEvents = {
   latencyAlert: (handler: NetDockEventHandler<"latency:alert">) =>
     onNetDockEvent("latency:alert", handler),
 } as const;
+
+/* -------------------------------------------------------------------------- */
+/* Puente local entre vistas (badge de alertas y salto a dispositivo)          */
+/* -------------------------------------------------------------------------- */
+
+export const ALERTS_CHANGED_EVENT = "netdock:alerts-changed";
+export const OPEN_DEVICE_EVENT = "netdock:open-device";
+export const SELECTED_DEVICE_STORAGE_KEY = "netdock:selected-device-mac";
+
+export interface AlertsChangedDetail {
+  unreadCount?: number;
+}
+
+export interface OpenDeviceDetail {
+  macAddress: string;
+}
+
+/** Notifica a la ActivityBar que el conteo de alertas pendientes cambió. */
+export function broadcastAlertsChanged(unreadCount?: number): void {
+  if (typeof window === "undefined") return;
+  window.dispatchEvent(
+    new CustomEvent<AlertsChangedDetail>(ALERTS_CHANGED_EVENT, {
+      detail: { unreadCount },
+    }),
+  );
+}
+
+/** Solicita abrir el dispositivo en la vista de Dispositivos LAN. */
+export function requestOpenDevice(macAddress: string): void {
+  if (typeof window === "undefined") return;
+  try {
+    window.localStorage.setItem(SELECTED_DEVICE_STORAGE_KEY, macAddress);
+  } catch {
+    // Sin almacenamiento disponible: la navegación sigue funcionando en memoria.
+  }
+  window.dispatchEvent(
+    new CustomEvent<OpenDeviceDetail>(OPEN_DEVICE_EVENT, {
+      detail: { macAddress },
+    }),
+  );
+}
