@@ -291,6 +291,9 @@ pub async fn scan_network(
         },
     );
 
+    // `scan_subnet` solo retorna cuando todas las tareas `IcmpSendEcho` han
+    // terminado y cerrado el canal, por lo que la tabla ARP ya está poblada
+    // antes de consultar únicamente la interfaz seleccionada (`arp -a -N`).
     let arp_entries = discover_arp_entries(
         local_ip,
         interface.prefix_length,

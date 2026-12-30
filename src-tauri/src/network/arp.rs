@@ -1,7 +1,11 @@
-//! Ejecución de `arp -a` sin ventanas CMD y parser ES/EN de la tabla ARP.
+//! Ejecución de `arp -a -N <ip_local>` sin ventanas CMD y parser ES/EN de la tabla ARP.
 //!
 //! - Usa `CREATE_NO_WINDOW` (`0x0800_0000`) al invocar `arp.exe`.
-//! - Reconoce tipos `dinámico`/`dynamic` y `estático`/`static` con o sin acentos.
+//! - Restringe la consulta a la interfaz de la IP local (`-N`) para no mezclar
+//!   entradas de adaptadores virtuales (WSL/Hyper-V, Docker, etc.).
+//! - Decodifica la salida de consola de Windows (CP850/OEM) o UTF-8 con pérdida
+//!   tolerante, y reconoce `dinámico`/`dynamic` y `estático`/`static` con o sin
+//!   acentos o caracteres de reemplazo.
 //! - Normaliza MACs a `AA:BB:CC:DD:EE:FF` y descarta broadcast/multicast.
 //! - Filtra a la subred seleccionada, incluye el host local y marca el gateway.
 
@@ -91,16 +95,22 @@ fn strip_accents_lower(value: &str) -> String {
 
 /// Interpreta el tipo de entrada ARP: `Some(true)` estática, `Some(false)` dinámica.
 fn parse_entry_type(token: &str) -> Option<bool> {
-    let normalized = strip_accents_lower(token);
+    // Si la decodificación perdió la tilde (p. ej. `din�mico`), se elimina el
+    // carácter de reemplazo para que siga reconociéndose como dinámica/estática.
+    let normalized: String = strip_accents_lower(token)
+        .chars()
+        .filter(|character| *character != '\u{FFFD}')
+        .collect();
 
-    if normalized.starts_with("dynamic") || normalized.starts_with("dinam") {
+    if normalized.starts_with("dynamic")
+        || normalized.starts_with("dinam")
+        || normalized.starts_with("din")
+    {
         Some(false)
     } else if normalized.starts_with("static")
         || normalized.starts_with("estat")
         || normalized.starts_with("est")
     {
-        // La rama `est` tolera el carácter de reemplazo cuando `arp.exe` emite
-        // la salida en la página de códigos OEM/ANSI de Windows.
         Some(true)
     } else {
         None
@@ -202,46 +212,149 @@ pub fn parse_arp_output(
     entries.into_values().collect()
 }
 
-/// Ejecuta `arp -a` ocultando la consola en Windows y devuelve su salida.
-pub fn read_arp_table() -> Result<String, String> {
+/// Tabla CP850 para `0x80..=0xFF` usada como decodificación tolerante de la
+/// salida OEM de Windows cuando no está disponible `MultiByteToWideChar`.
+const CP850_HIGH: [u16; 128] = [
+    0x00C7, 0x00FC, 0x00E9, 0x00E2, 0x00E4, 0x00E0, 0x00E5, 0x00E7, 0x00EA, 0x00EB, 0x00E8, 0x00EF,
+    0x00EE, 0x00EC, 0x00C4, 0x00C5, 0x00C9, 0x00E6, 0x00C6, 0x00F4, 0x00F6, 0x00F2, 0x00FB, 0x00F9,
+    0x00FF, 0x00D6, 0x00DC, 0x00F8, 0x00A3, 0x00D8, 0x00D7, 0x0192, 0x00E1, 0x00ED, 0x00F3, 0x00FA,
+    0x00F1, 0x00D1, 0x00AA, 0x00BA, 0x00BF, 0x00AE, 0x00AC, 0x00BD, 0x00BC, 0x00A1, 0x00AB, 0x00BB,
+    0x2591, 0x2592, 0x2593, 0x2502, 0x2524, 0x00C1, 0x00C2, 0x00C0, 0x00A9, 0x2563, 0x2551, 0x2557,
+    0x255D, 0x00A2, 0x00A5, 0x2510, 0x2514, 0x2534, 0x252C, 0x251C, 0x2500, 0x253C, 0x00E3, 0x00C3,
+    0x255A, 0x2554, 0x2569, 0x2566, 0x2560, 0x2550, 0x256C, 0x00A4, 0x00F0, 0x00D0, 0x00CA, 0x00CB,
+    0x00C8, 0x0131, 0x00CD, 0x00CE, 0x00CF, 0x2518, 0x250C, 0x2588, 0x2584, 0x00A6, 0x00CC, 0x2580,
+    0x00D3, 0x00DF, 0x00D4, 0x00D2, 0x00F5, 0x00D5, 0x00B5, 0x00FE, 0x00DE, 0x00DA, 0x00DB, 0x00D9,
+    0x00FD, 0x00DD, 0x00AF, 0x00B4, 0x00AD, 0x00B1, 0x2017, 0x00BE, 0x00B6, 0x00A7, 0x00F7, 0x00B8,
+    0x00B0, 0x00A8, 0x00B7, 0x00B9, 0x00B3, 0x00B2, 0x25A0, 0x00A0,
+];
+
+fn decode_cp850_lossy(bytes: &[u8]) -> String {
+    bytes
+        .iter()
+        .map(|byte| {
+            if *byte < 0x80 {
+                char::from(*byte)
+            } else {
+                char::from_u32(u32::from(CP850_HIGH[(*byte - 0x80) as usize]))
+                    .unwrap_or('\u{FFFD}')
+            }
+        })
+        .collect()
+}
+
+#[cfg(windows)]
+fn decode_oem_windows(bytes: &[u8]) -> Option<String> {
+    use windows::Win32::Globalization::{MultiByteToWideChar, CP_OEMCP, MULTI_BYTE_TO_WIDE_CHAR_FLAGS};
+
+    if bytes.is_empty() || bytes.len() > i32::MAX as usize {
+        return None;
+    }
+
+    let needed = unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+            bytes,
+            None,
+        )
+    };
+    if needed <= 0 {
+        return None;
+    }
+
+    let mut buffer = vec![0u16; needed as usize];
+    let written = unsafe {
+        MultiByteToWideChar(
+            CP_OEMCP,
+            MULTI_BYTE_TO_WIDE_CHAR_FLAGS(0),
+            bytes,
+            Some(&mut buffer),
+        )
+    };
+    if written <= 0 {
+        return None;
+    }
+    buffer.truncate(written as usize);
+    Some(String::from_utf16_lossy(&buffer))
+}
+
+/// Decodifica la salida de consola de Windows (`arp.exe`).
+///
+/// Intenta UTF-8 estricto; si falla (caso habitual de `arp.exe` en Windows en
+/// español, que emite CP850/OEM), usa la página OEM del sistema mediante
+/// `MultiByteToWideChar` y, como respaldo portable, la tabla CP850 con
+/// sustitución tolerante (`U+FFFD`) para bytes no válidos.
+pub fn decode_console_output(bytes: &[u8]) -> String {
+    if bytes.is_empty() {
+        return String::new();
+    }
+
+    if let Ok(text) = std::str::from_utf8(bytes) {
+        return text.to_owned();
+    }
+
+    #[cfg(windows)]
+    {
+        if let Some(text) = decode_oem_windows(bytes) {
+            return text;
+        }
+    }
+
+    decode_cp850_lossy(bytes)
+}
+
+/// Argumentos con los que se invoca `arp.exe` para leer solo la tabla de la
+/// interfaz asociada a `local_ip`.
+pub fn arp_command_args(local_ip: Ipv4Addr) -> Vec<String> {
+    vec![
+        "-a".to_string(),
+        "-N".to_string(),
+        local_ip.to_string(),
+    ]
+}
+
+/// Ejecuta `arp -a -N <local_ip>` ocultando la consola en Windows y devuelve su salida.
+pub fn read_arp_table(local_ip: Ipv4Addr) -> Result<String, String> {
     #[cfg(windows)]
     {
         use std::os::windows::process::CommandExt;
         use std::process::Command;
 
         let output = Command::new("arp")
-            .arg("-a")
+            .args(arp_command_args(local_ip))
             .creation_flags(CREATE_NO_WINDOW_FLAG)
             .output()
-            .map_err(|error| format!("No se pudo ejecutar `arp -a`: {error}"))?;
+            .map_err(|error| {
+                format!("No se pudo ejecutar `arp -a -N {local_ip}`: {error}")
+            })?;
 
         if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
+            let stderr = decode_console_output(&output.stderr);
             return Err(format!(
-                "`arp -a` finalizó con código {}: {}",
+                "`arp -a -N {local_ip}` finalizó con código {}: {}",
                 output.status,
                 stderr.trim()
             ));
         }
 
-        let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-        Ok(stdout)
+        Ok(decode_console_output(&output.stdout))
     }
 
     #[cfg(not(windows))]
     {
+        let _ = local_ip;
         Err("La lectura de la tabla ARP solo está implementada para Windows.".to_string())
     }
 }
 
-/// Ejecuta `arp -a` y devuelve las entradas normalizadas y filtradas.
+/// Ejecuta `arp -a -N <local_ip>` y devuelve las entradas normalizadas y filtradas.
 pub fn discover_arp_entries(
     local_ip: Ipv4Addr,
     prefix_length: u8,
     local_mac: Option<&str>,
     gateway: Option<Ipv4Addr>,
 ) -> Result<Vec<ArpEntry>, String> {
-    let output = read_arp_table()?;
+    let output = read_arp_table(local_ip)?;
     Ok(parse_arp_output(
         &output,
         local_ip,
@@ -399,6 +512,65 @@ Interfaz: 192.168.1.10 --- 0x6
         let static_entry = entries.iter().find(|entry| entry.ip == "192.168.1.60").unwrap();
         assert!(static_entry.is_static);
         assert_eq!(static_entry.mac_address, "00:11:22:33:44:55");
+    }
+
+    #[test]
+    fn decodifica_salida_oem_cp850_y_conserva_entradas_dinamicas() {
+        // Salida real de `arp -a -N 192.168.1.6` en Windows español (CP850):
+        // á = 0xA0, í = 0xA1, ó = 0xA2.
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"Interfaz: 192.168.1.6 --- 0x9\r\n");
+        bytes.extend_from_slice(
+            b"  Direcci\xA2n de Internet      Direcci\xA2n f\xA1sica      Tipo\r\n",
+        );
+        bytes.extend_from_slice(b"  192.168.1.1             a4-2b-8c-11-22-33     din\xA0mico\r\n");
+        bytes.extend_from_slice(b"  192.168.1.20            f4-f2-6d-11-22-33     din\xA0mico\r\n");
+        bytes.extend_from_slice(b"  192.168.1.30            02-00-00-00-00-01     est\xA0tico\r\n");
+        bytes.extend_from_slice(b"  192.168.1.255           ff-ff-ff-ff-ff-ff     est\xA0tico\r\n");
+
+        let output = decode_console_output(&bytes);
+        assert!(output.contains("Dirección"));
+        assert!(output.contains("dinámico"));
+
+        let entries = parse_arp_output(
+            &output,
+            Ipv4Addr::new(192, 168, 1, 6),
+            24,
+            Some("aa-bb-cc-dd-ee-ff"),
+            Some(Ipv4Addr::new(192, 168, 1, 1)),
+        );
+
+        let ips: Vec<&str> = entries.iter().map(|entry| entry.ip.as_str()).collect();
+        assert_eq!(ips, vec!["192.168.1.1", "192.168.1.6", "192.168.1.20", "192.168.1.30"]);
+        assert!(!entries.iter().find(|entry| entry.ip == "192.168.1.1").unwrap().is_static);
+        assert!(entries.iter().find(|entry| entry.ip == "192.168.1.30").unwrap().is_static);
+    }
+
+    #[test]
+    fn tolera_caracter_de_reemplazo_en_dinamico_y_estatico() {
+        let fixture = "\
+Interfaz: 192.168.1.6 --- 0x9
+  192.168.1.1             a4-2b-8c-11-22-33     din\u{FFFD}mico
+  192.168.1.30            02-00-00-00-00-01     est\u{FFFD}tico
+";
+        let entries = parse_arp_output(
+            fixture,
+            Ipv4Addr::new(192, 168, 1, 6),
+            24,
+            None,
+            Some(Ipv4Addr::new(192, 168, 1, 1)),
+        );
+        assert_eq!(entries.len(), 2);
+        assert!(!entries[0].is_static);
+        assert!(entries[1].is_static);
+    }
+
+    #[test]
+    fn invoca_arp_con_interfaz_explicita() {
+        assert_eq!(
+            arp_command_args(Ipv4Addr::new(192, 168, 1, 6)),
+            vec!["-a", "-N", "192.168.1.6"]
+        );
     }
 
     #[test]
