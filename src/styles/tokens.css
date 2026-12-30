@@ -1,0 +1,79 @@
+/*
+ * NetDock — Sistema de tokens CSS y temas.
+ * Fuente de verdad: SPEC.md §2.2.
+ * El tema se controla con data-theme="dark" | "light" sobre <html>.
+ * Dark es el tema por defecto.
+ */
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+
+  --nd-bg-app: #0b0f19;
+  --nd-bg-sidebar: #0f1623;
+  --nd-bg-workspace: #111827;
+  --nd-bg-surface: #172033;
+  --nd-bg-elevated: #1e293b;
+  --nd-border: #243047;
+  --nd-text-primary: #f1f5f9;
+  --nd-text-secondary: #cbd5e1;
+  --nd-text-muted: #64748b;
+  --nd-accent-primary: #3b82f6;
+  --nd-accent-primary-hover: #60a5fa;
+  --nd-accent-secondary: #22d3ee;
+  --nd-status-online: #10b981;
+  --nd-status-offline: #64748b;
+  --nd-status-warning: #f59e0b;
+  --nd-status-danger: #ef4444;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+
+  --nd-bg-app: #f1f5f9;
+  --nd-bg-sidebar: #e9eef5;
+  --nd-bg-workspace: #ffffff;
+  --nd-bg-surface: #f8fafc;
+  --nd-bg-elevated: #eef2f7;
+  --nd-border: #cbd5e1;
+  --nd-text-primary: #0f172a;
+  --nd-text-secondary: #334155;
+  --nd-text-muted: #64748b;
+  --nd-accent-primary: #2563eb;
+  --nd-accent-primary-hover: #1d4ed8;
+  --nd-accent-secondary: #0891b2;
+  --nd-status-online: #059669;
+  --nd-status-offline: #94a3b8;
+  --nd-status-warning: #d97706;
+  --nd-status-danger: #dc2626;
+}
+
+*,
+*::before,
+*::after {
+  box-sizing: border-box;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  min-height: 100vh;
+  background-color: var(--nd-bg-app);
+  color: var(--nd-text-primary);
+  font-family: "Segoe UI", system-ui, -apple-system, BlinkMacSystemFont, "Helvetica Neue", Arial,
+    sans-serif;
+  accent-color: var(--nd-accent-primary);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+  text-rendering: optimizeLegibility;
+}
+
+:focus-visible {
+  outline: 2px solid var(--nd-accent-secondary);
+  outline-offset: 2px;
+}

@@ -1,7 +1,7 @@
 ---
 id: T-002
 titulo: "Generar íconos de NetDock desde assets/netdock-icon.png"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 1

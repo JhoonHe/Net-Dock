@@ -1,7 +1,7 @@
 ---
 id: T-003
 titulo: "Sistema de temas claro/oscuro con tokens CSS y anti-FOUC"
-estado: pendiente
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 1
