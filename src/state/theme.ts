@@ -1,3 +1,4 @@
+import { getSettings, updateSettings } from "../lib/tauri";
 import type { ThemeMode } from "../types/netdock";
 
 export type { ThemeMode };
@@ -19,15 +20,19 @@ function getDarkMediaQuery(): MediaQueryList | null {
   return window.matchMedia(DARK_SCHEME_QUERY);
 }
 
-/** Lee la preferencia persistida; si no existe o es inválida, usa `dark`. */
-export function getStoredTheme(): ThemeMode {
-  if (!hasDom) return DEFAULT_THEME;
+function readRawStoredTheme(): ThemeMode | null {
+  if (!hasDom) return null;
   try {
     const stored = window.localStorage.getItem(THEME_STORAGE_KEY);
-    return isThemeMode(stored) ? stored : DEFAULT_THEME;
+    return isThemeMode(stored) ? stored : null;
   } catch {
-    return DEFAULT_THEME;
+    return null;
   }
+}
+
+/** Lee la preferencia persistida; si no existe o es inválida, usa `dark`. */
+export function getStoredTheme(): ThemeMode {
+  return readRawStoredTheme() ?? DEFAULT_THEME;
 }
 
 /** Resuelve `system` según la preferencia del sistema operativo. */
@@ -73,6 +78,8 @@ export function getResolvedTheme(): ResolvedTheme {
 export interface SetThemeOptions {
   /** Si es `false`, no persiste en localStorage (útil para sincronización). */
   persist?: boolean;
+  /** Si es `false`, no replica el cambio en `app_settings` de SQLite. */
+  syncToSettings?: boolean;
 }
 
 /** Cambia el tema activo, lo persiste en `netdock:theme` y notifica suscriptores. */
@@ -87,9 +94,54 @@ export function setTheme(mode: ThemeMode, options: SetThemeOptions = {}): Resolv
     }
   }
 
+  if (options.syncToSettings !== false) {
+    void updateSettings({ patch: { theme: currentMode } }).catch(() => {
+      // Fuera de Tauri o sin backend disponible: localStorage sigue siendo la fuente local.
+    });
+  }
+
   const resolved = applyTheme(currentMode);
   notifyListeners();
   return resolved;
+}
+
+let settingsSyncPromise: Promise<ThemeMode> | null = null;
+
+/**
+ * Sincroniza `netdock:theme` con `app_settings` tras el arranque de Tauri.
+ *
+ * - Si existe una preferencia válida en localStorage, la conserva y la replica
+ *   en SQLite cuando difiere (p. ej. cambios hechos desde la StatusBar).
+ * - Si localStorage está vacío, aplica el tema persistido en SQLite.
+ */
+export function syncThemeWithSettings(): Promise<ThemeMode> {
+  if (!hasDom) return Promise.resolve(currentMode);
+  if (settingsSyncPromise) return settingsSyncPromise;
+
+  settingsSyncPromise = (async () => {
+    try {
+      const settings = await getSettings();
+      const stored = readRawStoredTheme();
+      if (stored !== null) {
+        if (isThemeMode(settings.theme) && settings.theme !== stored) {
+          await updateSettings({ patch: { theme: stored } });
+        }
+        if (currentMode !== stored) {
+          setTheme(stored, { persist: true, syncToSettings: false });
+        }
+        return currentMode;
+      }
+      if (isThemeMode(settings.theme)) {
+        setTheme(settings.theme, { persist: true, syncToSettings: false });
+      }
+      return currentMode;
+    } catch {
+      // Fuera de Tauri o ante un fallo de IPC se mantiene el tema local.
+      return currentMode;
+    }
+  })();
+
+  return settingsSyncPromise;
 }
 
 /** Alterna entre `dark` y `light` según el tema efectivo actual. */
@@ -140,6 +192,9 @@ export function initTheme(): ThemeMode {
 
     window.addEventListener("storage", handleStorageChange);
   }
+
+  // Tras el primer frame (anti-FOUC) se sincroniza con SQLite sin bloquear el arranque.
+  void syncThemeWithSettings();
 
   return currentMode;
 }

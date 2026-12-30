@@ -1,7 +1,7 @@
 ---
 id: T-013
 titulo: "Escaneo periódico configurable, vista Configuración y tests DB"
-estado: pendiente
+estado: en_revision
 prioridad: baja
 creada: 2026-12-30
 fase: 3

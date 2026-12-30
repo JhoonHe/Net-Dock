@@ -17,6 +17,7 @@ pub struct AppSettings {
     pub offline_grace_scans: i64,
     pub auto_scan_enabled: bool,
     pub auto_scan_interval_minutes: i64,
+    pub include_virtual_adapters: bool,
     pub latency_interval_ms: i64,
     pub latency_retention_hours: i64,
     pub latency_gateway_threshold_ms: i64,
@@ -33,6 +34,7 @@ impl Default for AppSettings {
             offline_grace_scans: 2,
             auto_scan_enabled: false,
             auto_scan_interval_minutes: 5,
+            include_virtual_adapters: false,
             latency_interval_ms: 1000,
             latency_retention_hours: 48,
             latency_gateway_threshold_ms: 25,
@@ -125,6 +127,11 @@ pub fn load_settings(conn: &Connection) -> rusqlite::Result<AppSettings> {
             "auto_scan_interval_minutes",
             defaults.auto_scan_interval_minutes,
         )?,
+        include_virtual_adapters: read_setting(
+            conn,
+            "include_virtual_adapters",
+            defaults.include_virtual_adapters,
+        )?,
         latency_interval_ms: read_setting(
             conn,
             "latency_interval_ms",
@@ -199,6 +206,11 @@ pub fn apply_settings_patch(
                 persist(conn, "auto_scan_interval_minutes", &minutes, &now)?;
                 settings.auto_scan_interval_minutes = minutes;
             }
+            "includeVirtualAdapters" => {
+                let include = as_bool(value, key)?;
+                persist(conn, "include_virtual_adapters", &include, &now)?;
+                settings.include_virtual_adapters = include;
+            }
             "latencyIntervalMs" => {
                 let interval = as_i64(value, key)?;
                 if interval < 1 {
@@ -270,8 +282,29 @@ pub fn update_settings(
     state: State<'_, Database>,
     patch: Value,
 ) -> Result<AppSettings, String> {
-    let conn = state.lock();
-    apply_settings_patch(&conn, &patch)
+    let updated = {
+        let conn = state.lock();
+        apply_settings_patch(&conn, &patch)?
+    };
+
+    // Despierta al planificador de auto-escaneo cuando cambian ajustes que
+    // afectan su programación o la interfaz usada para escanear.
+    let affects_auto_scan = patch.as_object().is_some_and(|object| {
+        object.keys().any(|key| {
+            matches!(
+                key.as_str(),
+                "autoScanEnabled"
+                    | "autoScanIntervalMinutes"
+                    | "activeInterfaceId"
+                    | "includeVirtualAdapters"
+            )
+        })
+    });
+    if affects_auto_scan {
+        crate::network::notify_auto_scan_settings_changed();
+    }
+
+    Ok(updated)
 }
 
 #[cfg(test)]
@@ -294,7 +327,9 @@ mod tests {
                 "theme": "light",
                 "offlineGraceScans": 4,
                 "activeInterfaceId": "if-1",
-                "autoScanEnabled": true
+                "autoScanEnabled": true,
+                "autoScanIntervalMinutes": 15,
+                "includeVirtualAdapters": true
             }),
         )
         .expect("aplicar patch");
@@ -302,6 +337,8 @@ mod tests {
         assert_eq!(updated.offline_grace_scans, 4);
         assert_eq!(updated.active_interface_id.as_deref(), Some("if-1"));
         assert!(updated.auto_scan_enabled);
+        assert_eq!(updated.auto_scan_interval_minutes, 15);
+        assert!(updated.include_virtual_adapters);
         // Campos no presentes conservan su valor.
         assert_eq!(updated.sidebar_width, 260);
 
@@ -319,6 +356,49 @@ mod tests {
         assert!(apply_settings_patch(&conn, &json!({ "theme": "neon" })).is_err());
         assert!(apply_settings_patch(&conn, &json!({ "offlineGraceScans": 0 })).is_err());
         assert!(apply_settings_patch(&conn, &json!({ "autoScanEnabled": "yes" })).is_err());
+        assert!(apply_settings_patch(&conn, &json!({ "autoScanIntervalMinutes": 0 })).is_err());
+        assert!(apply_settings_patch(&conn, &json!({ "includeVirtualAdapters": "yes" })).is_err());
         assert!(apply_settings_patch(&conn, &json!(["no-objeto"])).is_err());
+    }
+
+    #[test]
+    fn ajustes_persisten_en_netdock_db_tras_reabrir() {
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .expect("reloj válido")
+            .as_nanos();
+        let dir = std::env::temp_dir().join(format!(
+            "netdock-settings-test-{}-{nanos}",
+            std::process::id()
+        ));
+
+        {
+            let database = crate::db::init_database(&dir).expect("inicializar db");
+            let conn = database.lock();
+            apply_settings_patch(
+                &conn,
+                &json!({
+                    "theme": "system",
+                    "offlineGraceScans": 3,
+                    "autoScanEnabled": true,
+                    "autoScanIntervalMinutes": 10,
+                    "includeVirtualAdapters": true
+                }),
+            )
+            .expect("guardar ajustes");
+        }
+
+        {
+            let database = crate::db::init_database(&dir).expect("reabrir db");
+            let conn = database.lock();
+            let reloaded = load_settings(&conn).expect("leer ajustes tras reinicio");
+            assert_eq!(reloaded.theme, "system");
+            assert_eq!(reloaded.offline_grace_scans, 3);
+            assert!(reloaded.auto_scan_enabled);
+            assert_eq!(reloaded.auto_scan_interval_minutes, 10);
+            assert!(reloaded.include_virtual_adapters);
+        }
+
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
