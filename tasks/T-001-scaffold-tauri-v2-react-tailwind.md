@@ -1,7 +1,7 @@
 ---
 id: T-001
 titulo: "Scaffold de Tauri v2, Vite, React, TypeScript y Tailwind CSS"
-estado: pendiente
+estado: en_revision
 prioridad: alta
 creada: 2026-12-30
 fase: 1

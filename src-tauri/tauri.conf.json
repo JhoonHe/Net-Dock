@@ -1,0 +1,37 @@
+{
+  "$schema": "https://schema.tauri.app/config/2",
+  "productName": "NetDock",
+  "version": "0.1.0",
+  "identifier": "com.netdock.app",
+  "build": {
+    "beforeDevCommand": "pnpm dev",
+    "devUrl": "http://localhost:1420",
+    "beforeBuildCommand": "pnpm build",
+    "frontendDist": "../dist"
+  },
+  "app": {
+    "windows": [
+      {
+        "label": "main",
+        "title": "NetDock",
+        "width": 1280,
+        "height": 800,
+        "minWidth": 1024,
+        "minHeight": 640,
+        "center": true,
+        "resizable": true,
+        "fullscreen": false
+      }
+    ],
+    "security": {
+      "csp": null
+    }
+  },
+  "bundle": {
+    "active": true,
+    "targets": "all",
+    "category": "Utility",
+    "shortDescription": "Monitoreo e inventario local de la red (LAN) para Windows",
+    "longDescription": "NetDock es una aplicación de escritorio nativa para Windows orientada al monitoreo, inventario y diagnóstico de la red local (LAN) en modo solo lectura y sin privilegios elevados."
+  }
+}
