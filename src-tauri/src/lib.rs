@@ -1,13 +1,26 @@
 //! Bootstrap de NetDock: construye la aplicación Tauri v2 y su estado compartido.
 //!
-//! Los comandos IPC y motores de red/SQLite se incorporan en las fases 2–4.
+//! Los comandos IPC y motores de red se incorporan en las fases 2–4.
+
+use tauri::Manager;
 
 pub mod commands;
+pub mod db;
 pub mod network;
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
+        .setup(|app| {
+            let app_data_dir = app.path().app_data_dir().map_err(|error| {
+                format!("no se pudo resolver app_data_dir para NetDock: {error}")
+            })?;
+            let database = db::init_database(&app_data_dir).map_err(|error| {
+                format!("no se pudo inicializar netdock.db: {error}")
+            })?;
+            app.manage(database);
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             commands::network::list_interfaces,
             commands::network::scan_network
