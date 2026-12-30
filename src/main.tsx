@@ -3,6 +3,7 @@ import ReactDOM from "react-dom/client";
 import App from "./App";
 import { initTheme } from "./state/theme";
 import "./styles/tokens.css";
+import "./styles/global.css";
 
 initTheme();
 
