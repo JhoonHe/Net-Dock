@@ -30,10 +30,20 @@ function parsePositiveInteger(value: string): number | null {
   return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
 }
 
+function parseRetentionHours(value: string): number | null {
+  const parsed = parsePositiveInteger(value);
+  if (parsed === null || parsed < 24 || parsed > 168) return null;
+  return parsed;
+}
+
 export function SettingsView() {
   const [settings, setSettings] = useState<SettingsWithVirtualAdapters | null>(null);
   const [autoScanInterval, setAutoScanInterval] = useState("5");
   const [offlineGraceScans, setOfflineGraceScans] = useState("2");
+  const [latencyIntervalMs, setLatencyIntervalMs] = useState("1000");
+  const [latencyGatewayThreshold, setLatencyGatewayThreshold] = useState("25");
+  const [latencyWanThreshold, setLatencyWanThreshold] = useState("100");
+  const [latencyRetentionHours, setLatencyRetentionHours] = useState("48");
   const [includeVirtualAdapters, setIncludeVirtualAdapters] = useState(false);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
@@ -46,6 +56,10 @@ export function SettingsView() {
     setSettings(next);
     setAutoScanInterval(String(next.autoScanIntervalMinutes));
     setOfflineGraceScans(String(next.offlineGraceScans));
+    setLatencyIntervalMs(String(next.latencyIntervalMs));
+    setLatencyGatewayThreshold(String(next.latencyGatewayThresholdMs));
+    setLatencyWanThreshold(String(next.latencyWanThresholdMs));
+    setLatencyRetentionHours(String(next.latencyRetentionHours));
     setIncludeVirtualAdapters(Boolean(next.includeVirtualAdapters));
   }, []);
 
@@ -147,6 +161,50 @@ export function SettingsView() {
     void persistPatch({ includeVirtualAdapters: checked });
   };
 
+  const commitLatencyInterval = () => {
+    const parsed = parsePositiveInteger(latencyIntervalMs);
+    if (parsed === null) {
+      setError("El intervalo de latencia debe ser un número entero mayor o igual a 1 ms.");
+      if (settings) setLatencyIntervalMs(String(settings.latencyIntervalMs));
+      return;
+    }
+    if (settings && parsed === settings.latencyIntervalMs) return;
+    void persistPatch({ latencyIntervalMs: parsed });
+  };
+
+  const commitGatewayThreshold = () => {
+    const parsed = parsePositiveInteger(latencyGatewayThreshold);
+    if (parsed === null) {
+      setError("El umbral de pico del gateway debe ser un número entero mayor o igual a 1 ms.");
+      if (settings) setLatencyGatewayThreshold(String(settings.latencyGatewayThresholdMs));
+      return;
+    }
+    if (settings && parsed === settings.latencyGatewayThresholdMs) return;
+    void persistPatch({ latencyGatewayThresholdMs: parsed });
+  };
+
+  const commitWanThreshold = () => {
+    const parsed = parsePositiveInteger(latencyWanThreshold);
+    if (parsed === null) {
+      setError("El umbral de pico de 1.1.1.1 debe ser un número entero mayor o igual a 1 ms.");
+      if (settings) setLatencyWanThreshold(String(settings.latencyWanThresholdMs));
+      return;
+    }
+    if (settings && parsed === settings.latencyWanThresholdMs) return;
+    void persistPatch({ latencyWanThresholdMs: parsed });
+  };
+
+  const commitRetentionHours = () => {
+    const parsed = parseRetentionHours(latencyRetentionHours);
+    if (parsed === null) {
+      setError("La retención debe ser un número entero entre 24 y 168 horas.");
+      if (settings) setLatencyRetentionHours(String(settings.latencyRetentionHours));
+      return;
+    }
+    if (settings && parsed === settings.latencyRetentionHours) return;
+    void persistPatch({ latencyRetentionHours: parsed });
+  };
+
   const handleSubmit = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
     if (!settings || saving) return;
@@ -161,12 +219,36 @@ export function SettingsView() {
       setError("El umbral de histéresis debe ser un número entero mayor o igual a 1 escaneo.");
       return;
     }
+    const latencyInterval = parsePositiveInteger(latencyIntervalMs);
+    if (latencyInterval === null) {
+      setError("El intervalo de latencia debe ser un número entero mayor o igual a 1 ms.");
+      return;
+    }
+    const gatewayThreshold = parsePositiveInteger(latencyGatewayThreshold);
+    if (gatewayThreshold === null) {
+      setError("El umbral de pico del gateway debe ser un número entero mayor o igual a 1 ms.");
+      return;
+    }
+    const wanThreshold = parsePositiveInteger(latencyWanThreshold);
+    if (wanThreshold === null) {
+      setError("El umbral de pico de 1.1.1.1 debe ser un número entero mayor o igual a 1 ms.");
+      return;
+    }
+    const retention = parseRetentionHours(latencyRetentionHours);
+    if (retention === null) {
+      setError("La retención debe ser un número entero entre 24 y 168 horas.");
+      return;
+    }
 
     await persistPatch({
       theme: settings.theme,
       autoScanEnabled: settings.autoScanEnabled,
       autoScanIntervalMinutes: interval,
       offlineGraceScans: grace,
+      latencyIntervalMs: latencyInterval,
+      latencyGatewayThresholdMs: gatewayThreshold,
+      latencyWanThresholdMs: wanThreshold,
+      latencyRetentionHours: retention,
       includeVirtualAdapters,
     });
   };
@@ -182,7 +264,7 @@ export function SettingsView() {
         </h1>
         <p className="text-sm text-nd-text-secondary">
           Ajustes persistentes en <span className="font-mono text-xs">netdock.db</span>: tema,
-          escaneo automático, histéresis offline y adaptadores visibles.
+          escaneo automático, histéresis offline, monitor de latencia y adaptadores visibles.
         </p>
       </header>
 
@@ -303,6 +385,99 @@ export function SettingsView() {
                 />
                 <span className="block text-[11px] text-nd-text-muted">
                   Escaneos consecutivos ausentes antes de marcar un equipo como offline. Por defecto 2.
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <section className="rounded-lg border border-nd-border bg-nd-bg-surface p-4">
+            <div className="space-y-1">
+              <h2 className="text-sm font-semibold text-nd-text-primary">Monitor de latencia</h2>
+              <p className="text-xs text-nd-text-muted">
+                Intervalo de sondeo, umbrales de pico y horas de retención de muestras en{" "}
+                <span className="font-mono">latency_samples</span>.
+              </p>
+            </div>
+
+            <div className="mt-4 grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1.5 text-xs">
+                <span className="block font-medium text-nd-text-secondary">
+                  Intervalo de sondeo (ms)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={latencyIntervalMs}
+                  disabled={saving || !settings}
+                  onChange={(event) => setLatencyIntervalMs(event.target.value)}
+                  onBlur={commitLatencyInterval}
+                  className="w-full rounded-md border border-nd-border bg-nd-bg-elevated px-2.5 py-1.5 text-xs text-nd-text-primary focus:border-nd-accent-secondary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                />
+                <span className="block text-[11px] text-nd-text-muted">
+                  Tiempo entre ciclos de ping paralelo. Por defecto 1000 ms.
+                </span>
+              </label>
+
+              <label className="space-y-1.5 text-xs">
+                <span className="block font-medium text-nd-text-secondary">
+                  Retención de muestras (horas)
+                </span>
+                <input
+                  type="number"
+                  min={24}
+                  max={168}
+                  step={1}
+                  inputMode="numeric"
+                  value={latencyRetentionHours}
+                  disabled={saving || !settings}
+                  onChange={(event) => setLatencyRetentionHours(event.target.value)}
+                  onBlur={commitRetentionHours}
+                  className="w-full rounded-md border border-nd-border bg-nd-bg-elevated px-2.5 py-1.5 text-xs text-nd-text-primary focus:border-nd-accent-secondary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                />
+                <span className="block text-[11px] text-nd-text-muted">
+                  Entre 24 y 168 horas. Por defecto 48 horas.
+                </span>
+              </label>
+
+              <label className="space-y-1.5 text-xs">
+                <span className="block font-medium text-nd-text-secondary">
+                  Umbral de pico Gateway (ms)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={latencyGatewayThreshold}
+                  disabled={saving || !settings}
+                  onChange={(event) => setLatencyGatewayThreshold(event.target.value)}
+                  onBlur={commitGatewayThreshold}
+                  className="w-full rounded-md border border-nd-border bg-nd-bg-elevated px-2.5 py-1.5 text-xs text-nd-text-primary focus:border-nd-accent-secondary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                />
+                <span className="block text-[11px] text-nd-text-muted">
+                  Alerta cuando el RTT al gateway supera este valor. Por defecto 25 ms.
+                </span>
+              </label>
+
+              <label className="space-y-1.5 text-xs">
+                <span className="block font-medium text-nd-text-secondary">
+                  Umbral de pico 1.1.1.1 (ms)
+                </span>
+                <input
+                  type="number"
+                  min={1}
+                  step={1}
+                  inputMode="numeric"
+                  value={latencyWanThreshold}
+                  disabled={saving || !settings}
+                  onChange={(event) => setLatencyWanThreshold(event.target.value)}
+                  onBlur={commitWanThreshold}
+                  className="w-full rounded-md border border-nd-border bg-nd-bg-elevated px-2.5 py-1.5 text-xs text-nd-text-primary focus:border-nd-accent-secondary focus:outline-none disabled:cursor-not-allowed disabled:opacity-60"
+                />
+                <span className="block text-[11px] text-nd-text-muted">
+                  Alerta cuando el RTT a 1.1.1.1 supera este valor. Por defecto 100 ms.
                 </span>
               </label>
             </div>

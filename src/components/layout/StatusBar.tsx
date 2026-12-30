@@ -21,6 +21,11 @@ function formatRtt(value: number | null): string {
   return `${Math.round(value)} ms`;
 }
 
+function formatLossPct(value: number): string {
+  if (!Number.isFinite(value) || value <= 0) return "0";
+  return value.toLocaleString("es-ES", { maximumFractionDigits: 1 });
+}
+
 function formatLastScan(value: string | null): string {
   if (!value) return "Sin escaneo";
   const parsed = new Date(value);
@@ -55,6 +60,9 @@ export function StatusBar({
   const [liveOnline, setLiveOnline] = useState<number>(online);
   const [liveTotal, setLiveTotal] = useState<number>(total);
   const [liveUnknown, setLiveUnknown] = useState<number>(unknownCount);
+  const [liveGatewayRtt, setLiveGatewayRtt] = useState<number | null>(gatewayRttMs);
+  const [liveWanRtt, setLiveWanRtt] = useState<number | null>(wanRttMs);
+  const [liveLoss, setLiveLoss] = useState<{ gateway: number; wan: number } | null>(null);
   const mountedRef = useRef(true);
 
   useEffect(() => {
@@ -76,6 +84,14 @@ export function StatusBar({
   useEffect(() => {
     setLiveUnknown(unknownCount);
   }, [unknownCount]);
+
+  useEffect(() => {
+    setLiveGatewayRtt(gatewayRttMs);
+  }, [gatewayRttMs]);
+
+  useEffect(() => {
+    setLiveWanRtt(wanRttMs);
+  }, [wanRttMs]);
 
   const refreshInventory = useCallback(async () => {
     try {
@@ -126,6 +142,27 @@ export function StatusBar({
       netdockEvents.deviceUnknownDetected(() => {
         void refreshInventory();
       }),
+      netdockEvents.latencyTick((payload) => {
+        if (!active) return;
+        const gatewayRtt =
+          payload.gateway.success &&
+          payload.gateway.rttMs !== null &&
+          Number.isFinite(payload.gateway.rttMs)
+            ? payload.gateway.rttMs
+            : null;
+        const wanRtt =
+          payload.wan.success &&
+          payload.wan.rttMs !== null &&
+          Number.isFinite(payload.wan.rttMs)
+            ? payload.wan.rttMs
+            : null;
+        setLiveGatewayRtt(gatewayRtt);
+        setLiveWanRtt(wanRtt);
+        setLiveLoss({
+          gateway: payload.stats.gateway.packetLossPct,
+          wan: payload.stats.wan.packetLossPct,
+        });
+      }),
     ];
 
     return () => {
@@ -162,12 +199,60 @@ export function StatusBar({
         </span>
         <Divider />
         <span title="RTT hacia el gateway" className="text-nd-text-muted">
-          GW: <span className="text-nd-text-secondary">{formatRtt(gatewayRttMs)}</span>
+          GW:{" "}
+          <span
+            className={
+              liveGatewayRtt === null && liveLoss !== null && liveLoss.gateway > 0
+                ? "text-nd-status-danger"
+                : "text-nd-text-secondary"
+            }
+          >
+            {formatRtt(liveGatewayRtt)}
+          </span>
         </span>
         <Divider />
         <span title="RTT hacia 1.1.1.1" className="text-nd-text-muted">
-          1.1.1.1: <span className="text-nd-text-secondary">{formatRtt(wanRttMs)}</span>
+          1.1.1.1:{" "}
+          <span
+            className={
+              liveWanRtt === null && liveLoss !== null && liveLoss.wan > 0
+                ? "text-nd-status-danger"
+                : "text-nd-text-secondary"
+            }
+          >
+            {formatRtt(liveWanRtt)}
+          </span>
         </span>
+        {liveLoss && (liveLoss.gateway > 0 || liveLoss.wan > 0) && (
+          <>
+            <Divider />
+            <span
+              role="status"
+              title={`Pérdida de paquetes en ventana: Gateway ${formatLossPct(
+                liveLoss.gateway,
+              )}% · 1.1.1.1 ${formatLossPct(liveLoss.wan)}%`}
+              className="inline-flex items-center gap-1 font-semibold text-nd-status-danger"
+            >
+              <svg
+                width={11}
+                height={11}
+                viewBox="0 0 24 24"
+                fill="none"
+                stroke="currentColor"
+                strokeWidth={2}
+                strokeLinecap="round"
+                strokeLinejoin="round"
+                aria-hidden="true"
+              >
+                <path d="M10.29 3.86 1.82 18a2 2 0 0 0 1.71 3h16.94a2 2 0 0 0 1.71-3L13.71 3.86a2 2 0 0 0-3.42 0Z" />
+                <line x1="12" x2="12" y1="9" y2="13" />
+                <line x1="12" x2="12.01" y1="17" y2="17" />
+              </svg>
+              Pérdida GW {formatLossPct(liveLoss.gateway)}% · 1.1.1.1{" "}
+              {formatLossPct(liveLoss.wan)}%
+            </span>
+          </>
+        )}
         <Divider />
         <span title="Hora del último escaneo" className="text-nd-text-muted">
           {formatLastScan(liveLastScanAt)}
