@@ -1,7 +1,7 @@
 ---
 id: T-012
 titulo: "UI de gestión de dispositivos LAN e inspector lateral editable"
-estado: pendiente
+estado: en_revision
 prioridad: media
 creada: 2026-12-30
 fase: 3

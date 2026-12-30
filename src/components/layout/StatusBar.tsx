@@ -1,5 +1,8 @@
-import { useEffect, useState } from "react";
-import { listInterfaces, netdockEvents } from "../../lib/tauri";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { getDevices, listInterfaces, netdockEvents } from "../../lib/tauri";
+import {
+  DEVICE_INVENTORY_CHANGED_EVENT,
+} from "../../features/devices/DeviceInspector";
 
 export interface StatusBarProps {
   cidr: string | null;
@@ -49,6 +52,10 @@ export function StatusBar({
 }: StatusBarProps) {
   const [liveCidr, setLiveCidr] = useState<string | null>(cidr);
   const [liveLastScanAt, setLiveLastScanAt] = useState<string | null>(lastScanAt);
+  const [liveOnline, setLiveOnline] = useState<number>(online);
+  const [liveTotal, setLiveTotal] = useState<number>(total);
+  const [liveUnknown, setLiveUnknown] = useState<number>(unknownCount);
+  const mountedRef = useRef(true);
 
   useEffect(() => {
     setLiveCidr(cidr);
@@ -59,6 +66,39 @@ export function StatusBar({
   }, [lastScanAt]);
 
   useEffect(() => {
+    setLiveOnline(online);
+  }, [online]);
+
+  useEffect(() => {
+    setLiveTotal(total);
+  }, [total]);
+
+  useEffect(() => {
+    setLiveUnknown(unknownCount);
+  }, [unknownCount]);
+
+  const refreshInventory = useCallback(async () => {
+    try {
+      const devices = await getDevices({});
+      if (!mountedRef.current) return;
+      let onlineCount = 0;
+      let unknown = 0;
+      for (const device of devices) {
+        if (device.status === "online") onlineCount += 1;
+        if (!device.isTrusted) unknown += 1;
+      }
+      setLiveOnline(onlineCount);
+      setLiveTotal(devices.length);
+      setLiveUnknown(unknown);
+    } catch {
+      // Fuera de Tauri o ante un fallo temporal se conservan los últimos valores.
+    }
+  }, []);
+
+  useEffect(() => {
+    mountedRef.current = true;
+    void refreshInventory();
+
     let active = true;
 
     listInterfaces()
@@ -70,21 +110,33 @@ export function StatusBar({
       })
       .catch(() => undefined);
 
+    const handleInventoryChanged = () => {
+      void refreshInventory();
+    };
+
+    window.addEventListener(DEVICE_INVENTORY_CHANGED_EVENT, handleInventoryChanged);
+
     const unlisteners = [
       netdockEvents.scanComplete((payload) => {
         if (!active) return;
         setLiveCidr(payload.summary.cidr);
         setLiveLastScanAt(new Date().toISOString());
+        void refreshInventory();
+      }),
+      netdockEvents.deviceUnknownDetected(() => {
+        void refreshInventory();
       }),
     ];
 
     return () => {
       active = false;
+      mountedRef.current = false;
+      window.removeEventListener(DEVICE_INVENTORY_CHANGED_EVENT, handleInventoryChanged);
       for (const pending of unlisteners) {
         pending.then((unlisten) => unlisten()).catch(() => undefined);
       }
     };
-  }, [cidr]);
+  }, [cidr, refreshInventory]);
 
   const nextThemeLabel = theme === "dark" ? "claro" : "oscuro";
 
@@ -99,14 +151,14 @@ export function StatusBar({
         </span>
         <Divider />
         <span title="Dispositivos en línea / total">
-          <span className="text-nd-status-online">{online}</span>/{total} Online
+          <span className="text-nd-status-online">{liveOnline}</span>/{liveTotal} Online
         </span>
         <Divider />
         <span
           title="Dispositivos desconocidos (fuera de lista blanca)"
-          className={unknownCount > 0 ? "text-nd-status-warning" : "text-nd-text-muted"}
+          className={liveUnknown > 0 ? "text-nd-status-warning" : "text-nd-text-muted"}
         >
-          {unknownCount} Desc.
+          {liveUnknown} Desc.
         </span>
         <Divider />
         <span title="RTT hacia el gateway" className="text-nd-text-muted">
