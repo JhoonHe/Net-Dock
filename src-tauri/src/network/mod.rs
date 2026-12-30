@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 pub mod arp;
 pub mod interface;
+pub mod latency;
 pub mod oui;
 pub mod scanner;
 pub mod speedtest;

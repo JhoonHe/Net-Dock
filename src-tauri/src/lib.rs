@@ -7,6 +7,7 @@ use tauri::Manager;
 pub mod commands {
     pub mod devices;
     pub mod events;
+    pub mod latency;
     pub mod network;
     pub mod settings;
     pub mod speedtest;
@@ -80,7 +81,10 @@ pub fn run() {
             commands::settings::update_settings,
             commands::speedtest::run_speedtest,
             commands::speedtest::cancel_speedtest,
-            commands::speedtest::get_speedtest_history
+            commands::speedtest::get_speedtest_history,
+            commands::latency::start_latency_monitor,
+            commands::latency::stop_latency_monitor,
+            commands::latency::get_latency_history
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar NetDock");
