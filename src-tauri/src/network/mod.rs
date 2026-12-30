@@ -7,6 +7,7 @@ pub mod arp;
 pub mod interface;
 pub mod oui;
 pub mod scanner;
+pub mod speedtest;
 
 /// Intervalo mínimo configurable para el escaneo automático (en minutos).
 pub const MIN_AUTO_SCAN_INTERVAL_MINUTES: i64 = 1;

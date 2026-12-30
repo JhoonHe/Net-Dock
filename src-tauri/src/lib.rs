@@ -9,6 +9,7 @@ pub mod commands {
     pub mod events;
     pub mod network;
     pub mod settings;
+    pub mod speedtest;
 }
 pub mod db;
 pub mod network;
@@ -76,7 +77,10 @@ pub fn run() {
             commands::events::get_device_events,
             commands::events::acknowledge_alerts,
             commands::settings::get_settings,
-            commands::settings::update_settings
+            commands::settings::update_settings,
+            commands::speedtest::run_speedtest,
+            commands::speedtest::cancel_speedtest,
+            commands::speedtest::get_speedtest_history
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar NetDock");
