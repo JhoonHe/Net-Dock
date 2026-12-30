@@ -1,7 +1,7 @@
 ---
 id: T-006
 titulo: "Empaquetar base OUI local y resolución offline de fabricantes"
-estado: pendiente
+estado: en_revision
 prioridad: media
 creada: 2026-12-30
 fase: 2
