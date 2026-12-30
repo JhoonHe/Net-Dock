@@ -4,7 +4,11 @@
 
 use tauri::Manager;
 
-pub mod commands;
+pub mod commands {
+    pub mod devices;
+    pub mod network;
+    pub mod settings;
+}
 pub mod db;
 pub mod network;
 
@@ -23,7 +27,13 @@ pub fn run() {
         })
         .invoke_handler(tauri::generate_handler![
             commands::network::list_interfaces,
-            commands::network::scan_network
+            commands::network::scan_network,
+            commands::devices::get_devices,
+            commands::devices::update_device,
+            commands::devices::set_device_trusted,
+            commands::devices::delete_device,
+            commands::settings::get_settings,
+            commands::settings::update_settings
         ])
         .run(tauri::generate_context!())
         .expect("error al iniciar NetDock");

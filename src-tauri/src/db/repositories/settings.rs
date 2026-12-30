@@ -1,6 +1,7 @@
 //! Repositorio SQLite de `app_settings` (pares clave/valor).
 
 use rusqlite::{params, Connection, OptionalExtension, Row};
+use serde::de::DeserializeOwned;
 use serde::Serialize;
 
 /// Fila persistida en la tabla `app_settings` (SPEC.md §4.2).
@@ -61,6 +62,53 @@ pub fn delete(conn: &Connection, key: &str) -> rusqlite::Result<bool> {
     Ok(affected > 0)
 }
 
+/// Lee y deserializa un ajuste almacenado como JSON.
+///
+/// Si el valor histórico no es JSON válido (p. ej. texto plano), devuelve `None`
+/// para que el llamador aplique su valor por defecto.
+pub fn get_json<T: DeserializeOwned>(
+    conn: &Connection,
+    key: &str,
+) -> rusqlite::Result<Option<T>> {
+    let Some(raw) = get(conn, key)? else {
+        return Ok(None);
+    };
+    match serde_json::from_str::<T>(&raw) {
+        Ok(value) => Ok(Some(value)),
+        Err(_) => {
+            let quoted = serde_json::to_string(&raw).unwrap_or_default();
+            Ok(serde_json::from_str::<T>(&quoted).ok())
+        }
+    }
+}
+
+/// Serializa un ajuste como JSON y lo guarda con su marca `updated_at`.
+pub fn set_json<T: Serialize>(
+    conn: &Connection,
+    key: &str,
+    value: &T,
+    updated_at: &str,
+) -> rusqlite::Result<()> {
+    let serialized = serde_json::to_string(value)
+        .map_err(|error| rusqlite::Error::ToSqlConversionFailure(Box::new(error)))?;
+    set(conn, key, &serialized, updated_at)
+}
+
+/// Devuelve el umbral de histéresis offline (`offline_grace_scans`).
+///
+/// Acepta valores JSON (`2`) o texto plano (`"2"`) y cae al valor por defecto
+/// (`2`) si la clave no existe o es inválida.
+pub fn get_offline_grace_scans(conn: &Connection, default: i64) -> rusqlite::Result<i64> {
+    let fallback = if default >= 1 { default } else { 2 };
+    let Some(raw) = get(conn, "offline_grace_scans")? else {
+        return Ok(fallback);
+    };
+    let parsed = serde_json::from_str::<i64>(&raw)
+        .ok()
+        .or_else(|| raw.trim().parse::<i64>().ok());
+    Ok(parsed.filter(|value| *value >= 1).unwrap_or(fallback))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -95,5 +143,30 @@ mod tests {
         assert!(delete(&conn, "theme").expect("eliminar"));
         assert!(get(&conn, "theme").expect("leer tras eliminar").is_none());
         assert!(!delete(&conn, "theme").expect("eliminar inexistente"));
+    }
+
+    #[test]
+    fn json_y_histeresis_offline() {
+        let conn = open_in_memory().expect("db en memoria");
+
+        assert_eq!(get_offline_grace_scans(&conn, 2).expect("default"), 2);
+
+        set_json(&conn, "theme", &"light", "2026-12-30T10:00:00Z").expect("guardar tema");
+        assert_eq!(
+            get_json::<String>(&conn, "theme").expect("leer tema"),
+            Some("light".to_string())
+        );
+
+        set_json(&conn, "offline_grace_scans", &3_i64, "2026-12-30T10:01:00Z")
+            .expect("guardar histéresis");
+        assert_eq!(get_offline_grace_scans(&conn, 2).expect("leer histéresis"), 3);
+
+        // Valor histórico en texto plano.
+        set(&conn, "offline_grace_scans", "4", "2026-12-30T10:02:00Z").unwrap();
+        assert_eq!(get_offline_grace_scans(&conn, 2).expect("texto plano"), 4);
+
+        // Valor inválido cae al default.
+        set(&conn, "offline_grace_scans", "cero", "2026-12-30T10:03:00Z").unwrap();
+        assert_eq!(get_offline_grace_scans(&conn, 2).expect("inválido"), 2);
     }
 }

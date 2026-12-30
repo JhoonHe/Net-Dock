@@ -1,7 +1,7 @@
 ---
 id: T-010
 titulo: "Merge de escaneo por MAC, histéresis offline y comandos CRUD"
-estado: pendiente
+estado: en_revision
 prioridad: alta
 creada: 2026-12-30
 fase: 3

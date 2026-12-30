@@ -6,8 +6,10 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Instant;
 
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, State};
 
+use crate::db::repositories::{devices as devices_repo, settings as settings_repo};
+use crate::db::Database;
 use crate::network::arp::{
     discover_arp_entries, normalize_mac, ArpEntry,
 };
@@ -197,6 +199,7 @@ pub fn list_interfaces(include_virtual: Option<bool>) -> Result<Vec<NetworkInter
 #[tauri::command]
 pub async fn scan_network(
     app: AppHandle,
+    state: State<'_, Database>,
     interface_id: Option<String>,
 ) -> Result<ScanSummary, String> {
     let _guard = ScanGuard::try_acquire(&SCAN_IN_PROGRESS)?;
@@ -272,6 +275,28 @@ pub async fn scan_network(
             device: None,
         },
     );
+
+    // Merge del escaneo con el inventario SQLite (PK = mac_address) e
+    // histéresis offline configurable (`offline_grace_scans`, default 2).
+    {
+        let conn = state.lock();
+        let offline_grace_scans = settings_repo::get_offline_grace_scans(&conn, 2)
+            .map_err(|error| format!("no se pudo leer offline_grace_scans: {error}"))?;
+        let now = devices_repo::utc_now(&conn)
+            .map_err(|error| format!("no se pudo obtener la marca de tiempo: {error}"))?;
+        let scanned: Vec<devices_repo::ScanDevice> = devices
+            .iter()
+            .map(|device| devices_repo::ScanDevice {
+                mac_address: device.mac_address.clone(),
+                ip: device.ip.clone(),
+                vendor: device.vendor.clone(),
+                is_gateway: device.is_gateway,
+                is_local: device.is_local,
+            })
+            .collect();
+        devices_repo::merge_scan(&conn, &scanned, &now, offline_grace_scans)
+            .map_err(|error| format!("no se pudo guardar el inventario de dispositivos: {error}"))?;
+    }
 
     let duration_ms = u64::try_from(started_at.elapsed().as_millis()).unwrap_or(u64::MAX);
     let summary = build_scan_summary(
