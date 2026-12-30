@@ -1,7 +1,7 @@
 ---
 id: T-004
 titulo: "Shell modular tipo VS Code con sidebar colapsable y status bar"
-estado: pendiente
+estado: en_revision
 prioridad: alta
 creada: 2026-12-30
 fase: 1
