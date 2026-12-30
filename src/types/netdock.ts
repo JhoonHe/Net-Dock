@@ -24,6 +24,15 @@ export interface NetworkInterface {
   isUp: boolean;
 }
 
+export interface DiscoveredDevice {
+  ip: string;
+  macAddress: string;
+  vendor: string | null;
+  isGateway: boolean;
+  isLocal: boolean;
+  isStatic: boolean;
+}
+
 export interface ScanSummary {
   interfaceId: string;
   cidr: string;
@@ -33,6 +42,8 @@ export interface ScanSummary {
   scanned: number;
   online: number;
   durationMs: number;
+  /** Dispositivos enriquecidos con MAC y fabricante OUI. */
+  devices?: DiscoveredDevice[];
 }
 
 /* -------------------------------------------------------------------------- */
@@ -174,6 +185,8 @@ export interface ScanProgressPayload {
   total: number;
   ip: string;
   phase: "ping" | "arp" | "oui" | "merge" | string;
+  /** Dispositivo enriquecido presente durante la fase `oui`. */
+  device?: DiscoveredDevice;
 }
 
 export interface ScanCompletePayload {

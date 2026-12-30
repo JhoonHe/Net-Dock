@@ -8,7 +8,10 @@ pub mod network;
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
     tauri::Builder::default()
-        .invoke_handler(tauri::generate_handler![commands::network::list_interfaces])
+        .invoke_handler(tauri::generate_handler![
+            commands::network::list_interfaces,
+            commands::network::scan_network
+        ])
         .run(tauri::generate_context!())
         .expect("error al iniciar NetDock");
 }

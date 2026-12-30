@@ -1,5 +1,7 @@
-import type { ReactNode } from "react";
+import { useEffect, useState, type ReactNode } from "react";
 import { BrandLogo } from "../common/BrandLogo";
+import { listInterfaces, netdockEvents, scanNetwork } from "../../lib/tauri";
+import type { NetworkInterface } from "../../types/netdock";
 
 function TitleIcon({ children, size = 16 }: { children: ReactNode; size?: number }) {
   return (
@@ -22,15 +24,101 @@ function TitleIcon({ children, size = 16 }: { children: ReactNode; size?: number
 export interface TitlebarProps {
   sidebarCollapsed: boolean;
   onToggleSidebar: () => void;
-  /** Acción de escaneo rápido; se conectará al motor LAN en Fase 2. */
+  /** Acción de escaneo rápido; se conecta al motor LAN. */
   onQuickScan?: () => void;
 }
 
+interface ScanProgressState {
+  scanned: number;
+  total: number;
+  phase: string;
+}
+
 /**
- * Barra superior (36px): marca, selector de interfaz/subred (placeholder Fase 2),
- * escaneo rápido y controles de ventana.
+ * Barra superior (36px): marca, selector de interfaz/subred,
+ * escaneo rápido con progreso y controles de ventana.
  */
 export function Titlebar({ sidebarCollapsed, onToggleSidebar, onQuickScan }: TitlebarProps) {
+  const [interfaces, setInterfaces] = useState<NetworkInterface[]>([]);
+  const [selectedId, setSelectedId] = useState<string>("");
+  const [isScanning, setIsScanning] = useState(false);
+  const [progress, setProgress] = useState<ScanProgressState | null>(null);
+  const [error, setError] = useState<string | null>(null);
+
+  useEffect(() => {
+    let cancelled = false;
+
+    listInterfaces({ includeVirtual: true })
+      .then((detected) => {
+        if (cancelled) return;
+        setInterfaces(detected);
+        setSelectedId((current) => {
+          if (current && detected.some((item) => item.id === current)) return current;
+          return detected[0]?.id ?? "";
+        });
+      })
+      .catch((reason: unknown) => {
+        if (!cancelled) {
+          setError(reason instanceof Error ? reason.message : String(reason));
+        }
+      });
+
+    return () => {
+      cancelled = true;
+    };
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    const unlisteners: Array<Promise<() => void>> = [];
+
+    unlisteners.push(
+      netdockEvents.scanProgress((payload) => {
+        if (!active) return;
+        setIsScanning(true);
+        setProgress({
+          scanned: payload.scanned,
+          total: payload.total,
+          phase: payload.phase,
+        });
+      }),
+      netdockEvents.scanComplete(() => {
+        if (!active) return;
+        setIsScanning(false);
+        setProgress(null);
+      }),
+    );
+
+    return () => {
+      active = false;
+      for (const pending of unlisteners) {
+        pending.then((unlisten) => unlisten()).catch(() => undefined);
+      }
+    };
+  }, []);
+
+  async function handleScan() {
+    if (isScanning) return;
+    setError(null);
+    setIsScanning(true);
+    setProgress(null);
+    onQuickScan?.();
+
+    try {
+      await scanNetwork(selectedId ? { interfaceId: selectedId } : {});
+    } catch (reason: unknown) {
+      setError(reason instanceof Error ? reason.message : String(reason));
+    } finally {
+      setIsScanning(false);
+      setProgress(null);
+    }
+  }
+
+  const progressPercent =
+    progress && progress.total > 0
+      ? Math.min(100, Math.max(0, Math.round((progress.scanned / progress.total) * 100)))
+      : null;
+
   return (
     <header
       data-tauri-drag-region
@@ -60,20 +148,31 @@ export function Titlebar({ sidebarCollapsed, onToggleSidebar, onQuickScan }: Tit
 
         <select
           aria-label="Interfaz y subred"
-          title="Selector de interfaz/subred (disponible en Fase 2)"
-          defaultValue=""
-          className="h-7 max-w-[220px] cursor-pointer rounded border border-nd-border bg-nd-bg-surface px-2 text-xs text-nd-text-secondary outline-none transition-colors hover:bg-nd-bg-elevated focus-visible:border-nd-accent-secondary"
+          title="Selector de interfaz/subred"
+          value={selectedId}
+          disabled={isScanning || interfaces.length === 0}
+          onChange={(event) => setSelectedId(event.target.value)}
+          className="h-7 max-w-[240px] cursor-pointer rounded border border-nd-border bg-nd-bg-surface px-2 text-xs text-nd-text-secondary outline-none transition-colors hover:bg-nd-bg-elevated focus-visible:border-nd-accent-secondary disabled:cursor-not-allowed disabled:opacity-60"
         >
-          <option value="" disabled>
-            Interfaz / subred (Fase 2)
-          </option>
+          {interfaces.length === 0 ? (
+            <option value="">Sin interfaces detectadas</option>
+          ) : (
+            interfaces.map((item) => (
+              <option key={item.id} value={item.id}>
+                {item.name} — {item.cidr}
+                {item.isVirtual ? " (virtual)" : ""}
+              </option>
+            ))
+          )}
         </select>
 
         <button
           type="button"
-          title="Escaneo rápido (disponible en Fase 2)"
-          onClick={onQuickScan}
-          className="flex h-7 shrink-0 items-center gap-1.5 rounded bg-nd-accent-primary px-2.5 text-xs font-medium text-nd-bg-app transition-colors hover:bg-nd-accent-primary-hover"
+          title={isScanning ? "Escaneo en curso" : "Escanear la red local"}
+          aria-busy={isScanning}
+          disabled={isScanning}
+          onClick={handleScan}
+          className="flex h-7 shrink-0 items-center gap-1.5 rounded bg-nd-accent-primary px-2.5 text-xs font-medium text-nd-bg-app transition-colors hover:bg-nd-accent-primary-hover disabled:cursor-not-allowed disabled:opacity-60"
         >
           <TitleIcon size={14}>
             <path d="M3 7V5a2 2 0 0 1 2-2h2" />
@@ -82,8 +181,35 @@ export function Titlebar({ sidebarCollapsed, onToggleSidebar, onQuickScan }: Tit
             <path d="M7 21H5a2 2 0 0 1-2-2v-2" />
             <path d="M7 12h10" />
           </TitleIcon>
-          <span className="hidden sm:inline">Escanear LAN</span>
+          <span className="hidden sm:inline">{isScanning ? "Escaneando…" : "Escanear LAN"}</span>
         </button>
+
+        {isScanning && (
+          <div
+            className="flex min-w-0 items-center gap-2 text-[11px] text-nd-text-secondary"
+            aria-live="polite"
+          >
+            <span className="hidden truncate md:inline">
+              {progress ? `${progress.phase} ${progress.scanned}/${progress.total}` : "Iniciando…"}
+            </span>
+            <div className="h-1.5 w-20 overflow-hidden rounded-full bg-nd-bg-elevated">
+              <div
+                className="h-full rounded-full bg-nd-accent-secondary transition-[width] duration-150"
+                style={{ width: `${progressPercent ?? 0}%` }}
+              />
+            </div>
+          </div>
+        )}
+
+        {error && !isScanning && (
+          <span
+            role="alert"
+            title={error}
+            className="hidden max-w-[220px] truncate text-[11px] text-nd-status-danger lg:inline"
+          >
+            {error}
+          </span>
+        )}
       </div>
 
       <div className="flex h-full shrink-0 items-center">

@@ -1,3 +1,6 @@
+import { useEffect, useState } from "react";
+import { listInterfaces, netdockEvents } from "../../lib/tauri";
+
 export interface StatusBarProps {
   cidr: string | null;
   online: number;
@@ -44,6 +47,45 @@ export function StatusBar({
   theme,
   onToggleTheme,
 }: StatusBarProps) {
+  const [liveCidr, setLiveCidr] = useState<string | null>(cidr);
+  const [liveLastScanAt, setLiveLastScanAt] = useState<string | null>(lastScanAt);
+
+  useEffect(() => {
+    setLiveCidr(cidr);
+  }, [cidr]);
+
+  useEffect(() => {
+    setLiveLastScanAt(lastScanAt);
+  }, [lastScanAt]);
+
+  useEffect(() => {
+    let active = true;
+
+    listInterfaces()
+      .then((interfaces) => {
+        if (!active) return;
+        if (!cidr && interfaces[0]) {
+          setLiveCidr(interfaces[0].cidr);
+        }
+      })
+      .catch(() => undefined);
+
+    const unlisteners = [
+      netdockEvents.scanComplete((payload) => {
+        if (!active) return;
+        setLiveCidr(payload.summary.cidr);
+        setLiveLastScanAt(new Date().toISOString());
+      }),
+    ];
+
+    return () => {
+      active = false;
+      for (const pending of unlisteners) {
+        pending.then((unlisten) => unlisten()).catch(() => undefined);
+      }
+    };
+  }, [cidr]);
+
   const nextThemeLabel = theme === "dark" ? "claro" : "oscuro";
 
   return (
@@ -53,7 +95,7 @@ export function StatusBar({
     >
       <div className="flex min-w-0 items-center gap-2.5 overflow-hidden whitespace-nowrap">
         <span title="CIDR activo" className="truncate font-medium text-nd-text-primary">
-          {cidr ? `LAN ${cidr}` : "Sin interfaz"}
+          {liveCidr ? `LAN ${liveCidr}` : "Sin interfaz"}
         </span>
         <Divider />
         <span title="Dispositivos en línea / total">
@@ -76,7 +118,7 @@ export function StatusBar({
         </span>
         <Divider />
         <span title="Hora del último escaneo" className="text-nd-text-muted">
-          {formatLastScan(lastScanAt)}
+          {formatLastScan(liveLastScanAt)}
         </span>
       </div>
 
