@@ -1,7 +1,7 @@
 ---
 id: T-015
 titulo: "Vista Speedtest con medidores, gráficas históricas y export CSV/JSON"
-estado: en_revision
+estado: hecha
 prioridad: media
 creada: 2026-12-30
 fase: 4

@@ -1,7 +1,7 @@
 ---
 id: T-011
 titulo: "Alertas de dispositivos desconocidos y notificaciones Windows"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 3

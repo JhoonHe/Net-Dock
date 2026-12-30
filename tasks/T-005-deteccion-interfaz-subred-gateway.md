@@ -1,7 +1,7 @@
 ---
 id: T-005
 titulo: "Auto-detección de interfaz de red, subred CIDR y gateway"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 2

@@ -1,7 +1,7 @@
 ---
 id: T-009
 titulo: "Esquema SQLite WAL (rusqlite bundled) y repositorios base"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 3

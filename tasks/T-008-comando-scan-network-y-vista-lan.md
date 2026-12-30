@@ -1,7 +1,7 @@
 ---
 id: T-008
 titulo: "Comando scan_network, eventos de progreso y vista LAN en vivo"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 2

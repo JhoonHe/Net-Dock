@@ -1,7 +1,7 @@
 ---
 id: T-014
 titulo: "Motor Speedtest Cloudflare con cancelación y persistencia SQLite"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 4

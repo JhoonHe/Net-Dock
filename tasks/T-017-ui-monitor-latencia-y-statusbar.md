@@ -1,7 +1,7 @@
 ---
 id: T-017
 titulo: "Vista de monitor de latencia en vivo y métricas en StatusBar"
-estado: en_revision
+estado: hecha
 prioridad: media
 creada: 2026-12-30
 fase: 4

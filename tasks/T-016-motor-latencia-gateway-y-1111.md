@@ -1,7 +1,7 @@
 ---
 id: T-016
 titulo: "Monitor de latencia paralelo a gateway y 1.1.1.1 con purga SQLite"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 4

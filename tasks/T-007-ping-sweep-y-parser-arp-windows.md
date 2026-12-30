@@ -1,7 +1,7 @@
 ---
 id: T-007
 titulo: "Ping sweep concurrente IcmpSendEcho y parser arp -a ES/EN"
-estado: en_revision
+estado: hecha
 prioridad: alta
 creada: 2026-12-30
 fase: 2
